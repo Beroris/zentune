@@ -1,0 +1,832 @@
+# ZenTune's preference catalogue: every pref it can write, every pref it studied and
+# left out, and the protective prefs `zentune audit` watches.
+#
+# Rules:
+# - A pref goes into a preset only with measured evidence (or, for a pref that only turns on
+#   Firefox's own default from the other platforms, a clear "not benchmarked" label).
+# - `default` is Zen's default on the build in [meta]; a test checks it against the snapshot in
+#   zen-defaults.json.gz. For a pref limited to an OS the snapshot isn't from, it is that OS's
+#   default.
+# - After editing, run `python -m zentune.docgen` to regenerate docs/preferences.md and
+#   configs/*.user.js.
+# "SPL" below is modules/libpref/init/StaticPrefList.yaml in Firefox 159.
+
+[meta]
+verified_on = "Zen 1.24.1b (Firefox 159.0.1) on Windows 11"
+zen_version = "1.24.1b"
+
+# ---------------------------------------------------------------- presets
+
+[presets.balanced]
+title = "Balanced"
+summary = "About 5% less memory at idle and with a few tabs open, with no measured slowdown. The safe default."
+description = """Keeps one spare content process ready instead of three. In the preset benchmark it
+used 17 MiB (5.5%) less private memory at idle and 16 MiB less with 10 tabs, and no speed
+measurement got significantly worse. On Linux it also turns on Firefox's low-memory tab unloading,
+which Firefox already does on Windows and macOS."""
+
+[presets.balanced.prefs]
+"dom.ipc.processPrelaunch.fission.number" = 1
+"browser.tabs.unloadOnLowMemory" = true
+
+[presets.lightweight]
+title = "Lightweight"
+summary = "A quarter less memory with many tabs open on the same sites, by giving each site one process."
+description = """Balanced, plus one content process per site instead of up to four. With 30 tabs
+over 10 sites it used 27% less private memory (874 to 639 MiB) and half as many processes. On this
+workload that also made it faster: the 30 tabs loaded 25% sooner, and CPU and tab-switch times
+dropped. The cost: all tabs of one site share a process, so a heavy or hung page can slow the
+other tabs of that site, and a crash closes them together. Different sites stay isolated from
+each other."""
+
+[presets.lightweight.prefs]
+"dom.ipc.processPrelaunch.fission.number" = 1
+"dom.ipc.processCount.webIsolated" = 1
+"browser.tabs.unloadOnLowMemory" = true
+
+[presets.performance]
+title = "Performance"
+summary = "Zen's own defaults. No pref tested made Zen measurably faster, so this preset changes nothing."
+description = """Three candidates were benchmarked for responsiveness: keeping recent tabs' layers
+cached (browser.tabs.remote.tabCacheSize), keeping six spare processes instead of three
+(dom.ipc.processPrelaunch.fission.number = 6) and turning off Mica (widget.windows.mica). None was
+clearly faster than Zen's defaults; the extra spares cost 8% more memory at idle for no significant
+gain. On the tested build, Zen's defaults are the fastest configuration measured. Applying this
+preset writes nothing; use `zentune restore` to remove another preset. It stays so that a pref that
+does prove itself has a place to go."""
+prefs = {}
+
+# ---------------------------------------------------------------- prefs in presets
+
+[prefs."dom.ipc.processPrelaunch.fission.number"]
+type = "int"
+area = "memory"
+status = "included"
+summary = "How many spare content processes Zen keeps started, ready for the next site you open."
+default = 3
+risk = "low"
+why = """With site isolation, a site you don't have open yet needs a new content process. Zen
+starts some in advance ("preallocated") so that opening a site doesn't wait for one, and each spare
+holds memory while it waits. Keeping one instead of three saves that memory. A used spare is
+replaced about a second later (dom.ipc.processPrelaunch.delayMs = 1000)."""
+tradeoff = """When several new sites open at once, the second and later ones may wait for a process
+to start. Opening 10 new sites at once took 305 ms instead of 288 ms (+6%). That wasn't significant
+(p = 0.15), but two runs both leaned the same way. Opening one new site at a time showed no
+difference. With 30 tabs open memory barely changed, because by then every site has its own
+processes."""
+evidence = """Windows 11, Ryzen 5 5600X, 16 GB, Radeon RX 6800 XT, 5 runs per configuration.
+Alone (benchmarks/results/2026-11-13-ablation/): private working set at idle 311 to 297 MiB
+(-4.3%), with 10 tabs 518 to 499 MiB (-3.5%), playing video 277 to 253 MiB (-8.6%), all p = 0.008.
+As the Balanced preset (benchmarks/results/2026-11-13-presets/): idle 316 to 299 MiB (-5.5%),
+10 tabs 519 to 503 MiB (-2.9%); private bytes at idle 571 to 533 MiB (-6.5%), all p = 0.008.
+Processes with 10 tabs: 21 to 19. No timing got worse by more than its noise floor. Going the
+other way, 6 spares (tested for the Performance preset) cost 26 MiB more private memory at idle
+(+8.2%, p = 0.008). Loading 10 new sites at once took 269 vs 288 ms, which wasn't significant
+(p = 0.15), so 6 was rejected."""
+sources = ["https://searchfox.org/mozilla-central/source/dom/ipc/PreallocatedProcessManager.cpp"]
+
+[prefs."dom.ipc.processCount.webIsolated"]
+type = "int"
+area = "memory"
+status = "included"
+summary = "Most content processes per site. More tabs of that site share them."
+default = 4
+risk = "medium"
+why = """Site isolation (Fission) gives every site its own content processes, up to four per site
+by default, so four tabs of one site can run in parallel. Each process costs memory and start-up
+work. With one per site, all tabs of a site share a process. That saves the most when you keep many
+tabs of the same sites open (mail, documents, a forum, GitHub). Different sites still get different
+processes, so site isolation, the security boundary, is unchanged."""
+tradeoff = """All tabs of one site share a main thread. A heavy page (a big spreadsheet, a game) can
+slow the other tabs of that site, a hung page can freeze them, and a crash closes them together.
+The benchmark's pages are moderate, so it can't show this cost; it is the reason this pref is only
+in Lightweight. With one tab per site it saves nothing (10 tabs over 10 sites: same memory)."""
+evidence = """Windows 11, Ryzen 5 5600X, 16 GB, 5 runs per configuration, 30 tabs over 10 sites.
+Alone (benchmarks/results/2026-11-13-ablation/): private working set 881 to 675 MiB (-23.4%),
+private bytes 1,608 to 1,244 MiB (-22.7%), 41 to 21 processes, all p = 0.008. As part of the
+Lightweight preset (benchmarks/results/2026-11-13-presets/): private working set 874 to 639 MiB
+(-26.9%), 41 to 19 processes; the 30 tabs finished loading in 566 instead of 753 ms (-25%); CPU
+with 30 tabs open 1.49% instead of 1.71% of a core (-13%); switching to the oldest tab, 90th
+percentile 8.7 instead of 9.8 ms (-11%). All p = 0.008. Scrolling and video showed no significant
+change."""
+sources = ["https://firefox-source-docs.mozilla.org/dom/ipc/process_model.html"]
+
+[prefs."browser.tabs.unloadOnLowMemory"]
+type = "bool"
+area = "memory"
+status = "included"
+summary = "Unload background tabs when the system runs low on memory. Linux only: Windows and macOS already do."
+default = false
+risk = "low"
+platforms = ["linux"]
+why = """Firefox's tab unloader frees the least recently used background tabs when memory runs low,
+instead of leaving the system to swap or kill processes. Firefox (and Zen) turn it on by default on
+Windows and macOS but not on Linux. On Linux, memory counts as low when less than 5% of RAM is
+available in /proc/meminfo (browser.low_commit_space_threshold_percent) or less than 200 MB
+(browser.low_commit_space_threshold_mb). Zen removed its own timer-based tab unloader in May 2025,
+so this is the unloader Zen has."""
+tradeoff = """An unloaded tab reloads when you go back to it, like a tab restored at startup. It only
+happens once memory is already low."""
+evidence = """Not benchmarked. ZenTune's harness has so far run only on Windows, and it does not fill
+memory on purpose (see benchmarks/README.md). It is included because it is Firefox's own default on
+the other two platforms. The evidence is that default, not a measurement."""
+sources = ["https://searchfox.org/mozilla-central/source/xpcom/base/AvailableMemoryWatcherLinux.cpp"]
+
+# ---------------------------------------------------------------- scroll feel (taste, not speed)
+# Optional, applied with any preset: `zentune apply balanced --scroll sharp`. Zen already uses
+# Smoothfox's "Zen smooth scrolling" option, so each feel lists only what differs from Zen.
+# Windows and Linux only: Zen keeps Firefox's own wheel settings on macOS.
+
+[scroll.sharp]
+title = "Sharp"
+summary = "Same distance per notch as Zen, but a notch stops in 0.2 s instead of 0.5 s: no spring tail."
+description = """Smoothfox's "Sharpen scrolling" option on top of Zen. It turns off the spring
+physics (msdPhysics) that Zen enables, so each notch eases out over Firefox's fixed duration
+instead of a spring curve. Measured: one notch stops at 204 ms instead of 495, five quick notches
+at 246 ms instead of 680. It is also almost exactly how plain Firefox scrolls on Windows."""
+prefs = {"general.smoothScroll.msdPhysics.enabled" = false}
+
+[scroll.instant]
+title = "Instant"
+summary = "37% farther per notch than Zen, and as quick to stop as Sharp."
+description = """Smoothfox's "Instant scrolling" option on top of Zen: no spring physics, and each
+notch travels farther. Measured: 140 px per notch instead of 102, stopping at 205 ms instead of
+495."""
+prefs = {"general.smoothScroll.msdPhysics.enabled" = false, "mousewheel.default.delta_multiplier_y" = 275}
+
+[scroll.natural]
+title = "Natural"
+summary = "50% farther per notch than Zen, with Zen's gliding stop. Smoothfox's Chrome-like option."
+description = """Smoothfox's "Natural smooth scrolling V3" option (by AveYo) on top of Zen: spring
+physics that keep all of the current speed, and more distance per notch. Measured: 153 px per notch
+instead of 102, stopping at 514 ms (Zen 495). AveYo wrote it to feel like Chrome on Windows; that
+comparison was not measured here."""
+prefs = {"general.smoothScroll.msdPhysics.slowdownMinDeltaRatio" = "2", "general.smoothScroll.currentVelocityWeighting" = "1", "general.smoothScroll.stopDecelerationWeighting" = "1", "mousewheel.default.delta_multiplier_y" = 300}
+
+[prefs."general.smoothScroll.msdPhysics.enabled"]
+type = "bool"
+area = "scrolling"
+status = "feel"
+summary = "Spring-physics smooth scrolling (on in Zen, off in Firefox releases)."
+default = true
+platforms = ["windows", "linux"]
+why = """With it on, a wheel scroll follows a spring curve that carries speed from notch to notch.
+With it off, each notch eases out over a fixed time (general.smoothScroll.mouseWheel.durationMinMS
+to durationMaxMS). Firefox enables it only in Nightly; Zen enables it everywhere but macOS."""
+tradeoff = "Taste only."
+evidence = """5 runs per feel (benchmarks/results/2026-11-13-scrolling/, Windows 11, 300 Hz
+display). Zen's own scrolling: one notch 102 px, 90% of the way in 165 ms, stopped at 495 ms; five quick notches 510 px, stopped at 680 ms. Off (Sharp): 90% in 144 ms, stopped at 204 ms; five quick notches stopped at
+246 ms; distance unchanged. No feel dropped frames: 0 frames over 1.5x the refresh interval for
+every feel, in plain scrolling and with every CPU thread busy."""
+sources = ["https://github.com/yokoffing/Betterfox/blob/main/Smoothfox.js",
+           "https://bugzilla.mozilla.org/show_bug.cgi?id=1846935"]
+
+[prefs."mousewheel.default.delta_multiplier_y"]
+type = "int"
+area = "scrolling"
+status = "feel"
+summary = "How far one wheel notch scrolls, in percent (Zen 200, Firefox 100: the same distance on Windows)."
+default = 200
+platforms = ["windows", "linux"]
+why = """Multiplies the distance of every vertical wheel scroll. On Windows, Firefox applies its own
+scroll-speed override (mousewheel.system_scroll_override, 200%) only while this is 100, so Firefox's
+100 and Zen's 200 scroll the same distance there. Above 200 it scrolls farther than either."""
+tradeoff = "Taste only. Large values make precise scrolling harder."
+evidence = """5 runs per feel (benchmarks/results/2026-11-13-scrolling/). 275 (Instant):
+140 px per notch instead of 102 (+37%). 300 (Natural): 153 px (+50%). 100 (Firefox's value) gave
+the same 102 px as Zen's 200, because of Windows' scroll-speed override, described above."""
+sources = ["https://github.com/yokoffing/Betterfox/blob/main/Smoothfox.js"]
+
+[prefs."general.smoothScroll.msdPhysics.slowdownMinDeltaRatio"]
+type = "string"
+area = "scrolling"
+status = "feel"
+summary = "Spring physics: how much slower a new notch must be before the scroll slows down."
+default = "1.3"
+platforms = ["windows", "linux"]
+why = """Only used with spring physics. A higher value keeps the scroll at speed through small
+pauses between notches."""
+tradeoff = "Taste only."
+evidence = """Measured as part of Natural, 5 runs (benchmarks/results/2026-11-13-scrolling/). Zen's own scrolling: one notch 102 px, 90% of the way in 165 ms, stopped at 495 ms; five quick notches 510 px, stopped at 680 ms. Natural: 153 px per notch
+(its distance multiplier is 300), 90% in 164 ms, stopped at 514 ms; five quick notches stopped at
+696 ms. The timing stays within 4% of Zen's, so Natural's longer glide comes from its extra
+distance."""
+sources = ["https://github.com/AveYo/fox/blob/cf56d1194f4e5958169f9cf335cd175daa48d349/Natural%20Smooth%20Scrolling%20for%20user.js"]
+
+[prefs."general.smoothScroll.currentVelocityWeighting"]
+type = "string"
+area = "scrolling"
+status = "feel"
+summary = "How much of the current scroll speed carries into the next notch."
+default = "0.15"
+platforms = ["windows", "linux"]
+why = """When you turn the wheel again during a scroll, the new animation starts with this share of
+the current speed. 1 keeps all of it (gliding); low values restart each notch (crisp)."""
+tradeoff = "Taste only."
+evidence = """Measured as part of Natural, 5 runs (benchmarks/results/2026-11-13-scrolling/). Zen's own scrolling: one notch 102 px, 90% of the way in 165 ms, stopped at 495 ms; five quick notches 510 px, stopped at 680 ms. Natural: 153 px per notch
+(its distance multiplier is 300), 90% in 164 ms, stopped at 514 ms; five quick notches stopped at
+696 ms. The timing stays within 4% of Zen's, so Natural's longer glide comes from its extra
+distance."""
+sources = ["https://github.com/yokoffing/Betterfox/blob/main/Smoothfox.js"]
+
+[prefs."general.smoothScroll.stopDecelerationWeighting"]
+type = "string"
+area = "scrolling"
+status = "feel"
+summary = "How gently a scroll slows to a stop."
+default = "0.6"
+platforms = ["windows", "linux"]
+why = "Shapes the end of the scroll animation: higher values brake later and more smoothly."
+tradeoff = "Taste only."
+evidence = """Measured as part of Natural, 5 runs (benchmarks/results/2026-11-13-scrolling/). Zen's own scrolling: one notch 102 px, 90% of the way in 165 ms, stopped at 495 ms; five quick notches 510 px, stopped at 680 ms. Natural: 153 px per notch
+(its distance multiplier is 300), 90% in 164 ms, stopped at 514 ms; five quick notches stopped at
+696 ms. The timing stays within 4% of Zen's, so Natural's longer glide comes from its extra
+distance."""
+sources = ["https://github.com/yokoffing/Betterfox/blob/main/Smoothfox.js"]
+
+# ---------------------------------------------------------------- looks (taste, not speed)
+# Optional, any number, with any preset: `zentune apply balanced --look sidebar-buttons,flat`.
+# Every one is an about:config pref that Zen 1.24.1b reads but doesn't show in its Settings.
+
+[look.sidebar-buttons]
+title = "Window buttons in the sidebar"
+summary = "Minimise, maximise and close at the top of the sidebar, instead of in a strip above the page."
+description = """With the single toolbar (Zen's default layout), Zen on Windows and Linux puts the window
+buttons in a thin strip above the page that appears when you point at it. This keeps them in the
+sidebar's top row instead, as Zen does on macOS. macOS already works this way, so this changes
+nothing there."""
+prefs = {"zen.view.experimental-force-window-controls-left" = true}
+
+[look.no-top-bar]
+title = "No top bar"
+summary = "Window buttons in the sidebar, and the strip above the page removed: the page goes right to the top."
+description = """Everything in Window buttons in the sidebar, plus Zen's switch that collapses the strip
+above the page. The two go together: on Windows and Linux the strip is where the window buttons
+live, so collapsing it alone would leave you without them. Without this, moving the buttons still
+leaves the strip, empty, sliding in when you point at the top of the window. The strip still shows
+when the bookmarks toolbar is on."""
+prefs = {"zen.view.experimental-force-window-controls-left" = true, "zen.view.experimental-no-window-controls" = true}
+
+[look.flat]
+title = "Flat page"
+summary = "The page fills the window: no gap around it and no rounded corners."
+description = """Zen draws the page as a card, 8 px in from the window edge with rounded corners. This
+makes it edge to edge and square. Measured: no change in speed either way."""
+prefs = {"zen.theme.content-element-separation" = 0, "zen.theme.border-radius" = 0}
+
+[look.no-dim]
+title = "No dimming"
+summary = "Windows you aren't using keep their colours instead of turning grey."
+description = """Zen paints the background of a window that isn't focused in the system's inactive
+title-bar colour. This keeps the theme's colours in every window."""
+prefs = {"zen.view.grey-out-inactive-windows" = false}
+
+[look.status-pill]
+title = "Status pill"
+summary = "The link preview at the bottom of the window as a rounded, themed pill."
+description = """Zen's own styled status panel: the address shown when you point at a link becomes a
+rounded label in the theme's colour. Mods that restyle the status bar (Floating Status Bar, for one)
+do something similar; use one or the other."""
+prefs = {"zen.theme.styled-status-panel" = true}
+
+[look.quick]
+title = "Quicker animations"
+summary = "Shorter workspace and Glance animations, an instant compact sidebar, no download animation."
+description = """Switching workspaces animates for 150 ms instead of 250, Glance for 200 ms instead of
+350. In compact mode the sidebar appears at once instead of sliding in, and a download no longer
+flies to the downloads button."""
+prefs = {"zen.workspaces.switch-animation-duration" = 150, "zen.glance.animation-duration" = 200, "zen.view.compact.animate-sidebar" = false, "zen.downloads.download-animation" = false}
+
+[look.glass]
+title = "Glass"
+summary = "A frosted, see-through sidebar and address bar."
+description = """Zen's acrylic options: the sidebar, and the address bar when it opens over the page,
+blur what is behind them. You mostly see it in compact mode, where the sidebar slides out over the
+page; in the normal layout there's little behind the sidebar to blur. Blurring is work for the
+graphics card: measured, it costs no smoothness, and about 4% of one CPU core while scrolling."""
+prefs = {"zen.theme.acrylic-sidebar" = true, "zen.theme.acrylic-urlbar" = true}
+
+[prefs."zen.view.experimental-force-window-controls-left"]
+type = "bool"
+area = "look"
+status = "look"
+summary = "Keep the window buttons in the sidebar, as on macOS (Windows and Linux)."
+default = false
+platforms = ["windows", "linux"]
+why = """Zen decides where the window buttons go by asking whether they are Windows-style buttons on
+the right. With this on, it treats them like macOS's, and with the single toolbar it leaves them in
+the sidebar's top row rather than moving them into the strip above the page. Read from Zen 1.24.1b's own code (browser/omni.ja)."""
+tradeoff = """Marked experimental by Zen, so an update may change or remove it; `zentune status` will
+say if its default moves."""
+sources = ["https://github.com/zen-browser/desktop"]
+
+[prefs."zen.view.experimental-no-window-controls"]
+type = "bool"
+area = "look"
+status = "look"
+summary = "Collapse the strip above the page (the one that holds the window buttons on Windows and Linux)."
+default = false
+why = """Zen's stylesheet collapses the strip above the page to nothing while this is on, unless the
+bookmarks toolbar is showing. Read from Zen 1.24.1b's own code (browser/omni.ja)."""
+tradeoff = """Marked experimental by Zen. On Windows and Linux the window buttons live in that strip
+unless they are moved to the sidebar, so ZenTune only sets it together with
+zen.view.experimental-force-window-controls-left."""
+sources = ["https://github.com/zen-browser/desktop"]
+
+[prefs."zen.theme.content-element-separation"]
+type = "int"
+area = "look"
+status = "look"
+summary = "Gap between the page and the window edge, in pixels."
+default = 8
+why = """Zen draws the page inset from the window edge. 0 makes it fill the window."""
+evidence = """Both set to 0 together, 5 runs against Zen's defaults
+(benchmarks/results/2026-11-13-scrolling/, Radeon RX 6800 XT, 300 Hz display). No speed change: 0 slow
+scroll frames either way, also with every CPU thread busy; scrolling CPU 8.15 vs 8.20% of a core
+(p = 0.42); video CPU 13.85 vs 13.41% (p = 0.22)."""
+
+[prefs."zen.theme.border-radius"]
+type = "int"
+area = "look"
+status = "look"
+summary = "Corner radius of the page, in pixels (-1 follows the system)."
+default = -1
+why = """Zen rounds the page's corners to match the window's. 0 makes them square."""
+evidence = """Both set to 0 together, 5 runs against Zen's defaults
+(benchmarks/results/2026-11-13-scrolling/, Radeon RX 6800 XT, 300 Hz display). No speed change: 0 slow
+scroll frames either way, also with every CPU thread busy; scrolling CPU 8.15 vs 8.20% of a core
+(p = 0.42); video CPU 13.85 vs 13.41% (p = 0.22)."""
+
+[prefs."zen.view.grey-out-inactive-windows"]
+type = "bool"
+area = "look"
+status = "look"
+summary = "Grey out windows that don't have focus."
+default = true
+why = """While on, an unfocused window's background is painted in the system's inactive title-bar
+colour. Read from Zen 1.24.1b's own code (browser/omni.ja)."""
+
+[prefs."zen.theme.styled-status-panel"]
+type = "bool"
+area = "look"
+status = "look"
+summary = "Show the link preview (status panel) as a rounded, themed pill."
+default = false
+why = """Restyles the status panel: rounded corners, a border, bold text and a background mixed from
+the theme colour. Read from Zen 1.24.1b's own code (browser/omni.ja)."""
+
+[prefs."zen.workspaces.switch-animation-duration"]
+type = "int"
+area = "look"
+status = "look"
+summary = "How long switching workspaces animates, in milliseconds."
+default = 250
+why = "Zen reads it on every workspace switch and scales its slide animation to it."
+
+[prefs."zen.glance.animation-duration"]
+type = "int"
+area = "look"
+status = "look"
+summary = "How long Glance (the preview of a link opened with Alt+click) animates, in milliseconds."
+default = 350
+why = "Read once when a window opens; new windows use the new value."
+
+[prefs."zen.view.compact.animate-sidebar"]
+type = "bool"
+area = "look"
+status = "look"
+summary = "Slide the sidebar in and out in compact mode."
+default = true
+why = "Off, the sidebar appears and disappears at once when you point at the window edge."
+
+[prefs."zen.downloads.download-animation"]
+type = "bool"
+area = "look"
+status = "look"
+summary = "Animate a starting download flying to the downloads button."
+default = true
+why = "Off, a download starts without the animation."
+
+[prefs."zen.theme.acrylic-sidebar"]
+type = "bool"
+area = "look"
+status = "look"
+summary = "Frosted-glass sidebar: blur what is behind it."
+default = false
+why = """Gives the sidebar a semi-transparent background with a 42 px backdrop blur while the window
+is focused. Off if Windows' "transparency effects" are off (prefers-reduced-transparency). Read from Zen 1.24.1b's own code (browser/omni.ja)."""
+evidence = """Both glass prefs on together, compact mode with the sidebar held open over the page,
+6 interleaved runs against compact mode alone (benchmarks/results/2026-11-14-glass/, Radeon RX
+6800 XT, 300 Hz display). No smoothness cost: scroll frame time p95 3.34 ms either way, no extra slow
+frames. Scrolling CPU 13.76 vs 9.75% of a core (p = 0.002), mostly the GPU process (7.51 vs 4.23%).
+With the page still, 3.82 vs 3.71% (p = 0.24)."""
+
+[prefs."zen.theme.acrylic-urlbar"]
+type = "bool"
+area = "look"
+status = "look"
+summary = "Frosted-glass address bar when it opens over the page."
+default = false
+why = """Gives the floating address bar a 40 px backdrop blur and a slightly transparent background.
+Off if Windows' "transparency effects" are off. Read from Zen 1.24.1b's own code (browser/omni.ja)."""
+evidence = """Both glass prefs on together, compact mode with the sidebar held open over the page,
+6 interleaved runs against compact mode alone (benchmarks/results/2026-11-14-glass/, Radeon RX
+6800 XT, 300 Hz display). No smoothness cost: scroll frame time p95 3.34 ms either way, no extra slow
+frames. Scrolling CPU 13.76 vs 9.75% of a core (p = 0.002), mostly the GPU process (7.51 vs 4.23%).
+With the page still, 3.82 vs 3.71% (p = 0.24)."""
+
+# ---------------------------------------------------------------- measured and left out
+
+[prefs."browser.tabs.remote.tabCacheSize"]
+type = "int"
+area = "responsiveness"
+status = "rejected"
+summary = "Keeps recent tabs' layers in memory. The switcher finished sooner, but tabs did not appear sooner."
+default = 0
+why = """Keeping the layers of recently used tabs lets the tab switcher finish almost at once. What
+you see, though, is the next frame painted after that, and it did not come sooner."""
+evidence = """tabCacheSize = 5, 5 runs against Zen's defaults
+(benchmarks/results/2026-11-13-ablation/). Switching between recent tabs: switcher ready 5.4 to
+1.5 ms (p = 0.008), but first paint after the switch 8.0 to 10.6 ms (p = 0.15). Private working set
+30 s after closing tabs 239 to 289 MiB (+21%, p = 0.15). No visible gain, and possibly more memory."""
+
+[prefs."image.mem.surfacecache.min_expiration_ms"]
+type = "int"
+area = "memory"
+status = "rejected"
+summary = "How long decoded images stay cached. Shortening it changed no measured memory figure."
+default = 60000
+why = """Decoded images in background tabs are kept at least this long before they can be thrown
+away. A shorter time should free memory sooner after you leave a tab."""
+evidence = """15000 (15 s), 5 runs against Zen's defaults
+(benchmarks/results/2026-11-13-ablation/). No metric changed: private working set with 30 tabs
+871 vs 881 MiB (p = 0.55), 30 s after closing tabs 240 vs 239 MiB (p = 1.0)."""
+
+[prefs."widget.windows.mica"]
+type = "bool"
+area = "gpu"
+status = "rejected"
+summary = "Windows 11 Mica window backdrop. Turning it off changed nothing measured, video included."
+default = true
+platforms = ["windows"]
+why = """Zen draws its window with the Mica material on Windows 11. A Zen issue (#15580) suggests it
+may cause video stutter; that has not been confirmed."""
+evidence = """false, 5 runs against Zen's defaults (benchmarks/results/2026-11-13-ablation/,
+Radeon RX 6800 XT, 300 Hz display). Video CPU 12.65% vs 12.61% of a core, dropped frames identical
+(0.18%), scrolling and tab switching unchanged. If you see video stutter it is harmless to try, but
+it brought no measurable gain here."""
+sources = ["https://github.com/zen-browser/desktop/issues/15580"]
+
+[prefs."general.smoothScroll.mouseWheel.durationMinMS"]
+type = "int"
+area = "scrolling"
+status = "rejected"
+summary = "Shortest wheel scroll animation, in milliseconds, when spring physics are off (Zen 80, Firefox 50)."
+default = 80
+platforms = ["windows", "linux"]
+why = "Without spring physics, each notch animates for between this and durationMaxMS (200)."
+evidence = """Measured as part of a "Firefox" feel: Firefox's own values for every wheel pref Zen changes
+(spring physics off, velocity weighting 0.25, deceleration 0.4, durationMinMS 50,
+min_line_scroll_amount 5, multiplier 100), 5 runs (benchmarks/results/2026-11-13-scrolling/). It moved almost exactly like Sharp,
+which only turns spring physics off: 102 px per notch both, stopped at 205 vs 204 ms, 90% of the
+way in 162 vs 144 ms. The feel was dropped as a duplicate of Sharp, and this pref with it."""
+sources = ["https://github.com/yokoffing/Betterfox/blob/main/Smoothfox.js"]
+
+[prefs."mousewheel.min_line_scroll_amount"]
+type = "int"
+area = "scrolling"
+status = "rejected"
+summary = "Smallest distance, in pixels, a line-based wheel notch may scroll (Zen 10, Firefox 5)."
+default = 10
+platforms = ["windows", "linux"]
+why = "A floor for wheels that report scrolling in lines, so a notch never moves too little."
+evidence = """Measured as part of a "Firefox" feel: Firefox's own values for every wheel pref Zen changes
+(spring physics off, velocity weighting 0.25, deceleration 0.4, durationMinMS 50,
+min_line_scroll_amount 5, multiplier 100), 5 runs (benchmarks/results/2026-11-13-scrolling/). It moved almost exactly like Sharp,
+which only turns spring physics off: 102 px per notch both, stopped at 205 vs 204 ms, 90% of the
+way in 162 vs 144 ms. The feel was dropped as a duplicate of Sharp. On Windows a notch is 3 lines of 34 px, far above either floor, so this pref does nothing there."""
+sources = ["https://github.com/yokoffing/Betterfox/blob/main/Smoothfox.js"]
+
+# ---------------------------------------------------------------- studied and left out
+
+[prefs."content.notify.interval"]
+type = "int"
+area = "loading"
+status = "rejected"
+summary = "Obsolete: removed in Firefox 159."
+why = """Firefox 159 removed the content notification code (Bug 2075738, "Remove the unused
+content notification code"), so this pref is no longer read. Betterfox still sets it. The bug title
+says the code was unused, so it had probably done nothing for a while before that."""
+sources = ["https://bugzilla.mozilla.org/show_bug.cgi?id=2075738"]
+
+[prefs."network.predictor.enabled"]
+type = "bool"
+area = "loading"
+status = "rejected"
+summary = "Obsolete: the network predictor was removed in Firefox 148."
+why = """Bug 2006028 removed the predictor code. Zen 1.24.1b has no default for any
+network.predictor pref except a leftover enable-hover-on-ssl."""
+sources = ["https://bugzilla.mozilla.org/show_bug.cgi?id=2006028"]
+
+[prefs."toolkit.cosmeticAnimations.enabled"]
+type = "bool"
+area = "cpu"
+status = "rejected"
+summary = "Obsolete since about Firefox 80."
+why = """Not defined in Zen 1.24.1b. Browser UI animations now follow the operating system's
+reduced-motion setting instead."""
+
+[prefs."network.http.max-connections"]
+type = "int"
+area = "loading"
+status = "rejected"
+summary = "No effect: Firefox clamps it to 992, and HTTP/2 and HTTP/3 multiplex anyway."
+default = 900
+why = """Betterfox raises it to 1800, but Firefox clamps the value to 992. Most sites now use HTTP/2
+or HTTP/3, which send every request to a host over one connection, so the global limit is rarely
+reached."""
+
+[prefs."network.http.max-persistent-connections-per-server"]
+type = "int"
+area = "loading"
+status = "rejected"
+summary = "HTTP/1.1 only; raising it mainly loads servers harder."
+default = 6
+why = """Only matters for HTTP/1.1 hosts, since HTTP/2 and HTTP/3 multiplex over one connection.
+Six is the limit every major browser uses; going higher can trip rate limits on old servers."""
+
+[prefs."network.http.pacing.requests.enabled"]
+type = "bool"
+area = "loading"
+status = "rejected"
+summary = "Placebo: pacing only applies past six active HTTP/1.1 connections, and never to scripts or styles."
+default = true
+why = """nsHttpConnectionMgr applies pacing only when more than min-parallelism (6) HTTP/1.1
+connections are active, and exempts scripts and stylesheets. Turning it off makes no
+measurable difference on HTTP/2 or HTTP/3 sites."""
+
+[prefs."gfx.webrender.all"]
+type = "bool"
+area = "gpu"
+status = "rejected"
+summary = "Harmful on blocklisted GPUs, redundant elsewhere: forces WebRender past the GPU blocklist."
+default = false
+why = """On a supported GPU, hardware WebRender is already on, so this does nothing. On a
+blocklisted driver it overrides the decision that was protecting you from crashes or rendering
+glitches (gfxConfigManager applies it as a user force-enable before the blocklist)."""
+
+[prefs."layout.frame_rate"]
+type = "int"
+area = "gpu"
+status = "rejected"
+summary = "Harmful: any value above 0 swaps the display's vsync for a software timer."
+default = -1
+why = """The default, -1, follows the display's real vsync, so 120/144/240 Hz screens already
+get their full refresh rate. A value above 0 replaces vsync with a software timer, which is
+out of step with the display and causes judder. 0 renders as fast as possible, which only
+benchmarks want."""
+
+[prefs."browser.cache.disk.enable"]
+type = "bool"
+area = "memory"
+status = "rejected"
+summary = "Harmful for speed: without the disk cache every session downloads everything again."
+default = true
+why = """Disabling it is a privacy choice (Betterfox's Zen file and arkenfox both suggest it). For
+speed it is a loss: the memory cache tops out at 32 MB, so repeat visits re-download images,
+scripts and fonts."""
+
+[prefs."browser.cache.memory.capacity"]
+type = "int"
+area = "memory"
+status = "rejected"
+summary = "Little gain with the disk cache on; raising it only adds memory."
+default = -1
+why = """With the disk cache on (the default), the memory cache mostly holds memory-only entries such
+as private-window and no-store responses. A bigger pool uses more RAM without speeding up normal
+browsing."""
+
+[prefs."media.memory_cache_max_size"]
+type = "int"
+area = "memory"
+status = "rejected"
+summary = "Raising it (Betterfox: 65536) trades RAM for little; lowering it saves almost nothing."
+default = 8192
+why = """Caps the in-memory media cache, which is used for private browsing and small media files.
+It is already bounded by media.memory_caches_combined_limit_kb."""
+
+[prefs."media.cache_readahead_limit"]
+type = "int"
+area = "memory"
+status = "rejected"
+summary = "Only affects plain video files, not YouTube or other streaming sites (which use MSE)."
+default = 60
+why = """Raising it (Betterfox comments suggest 3600 seconds) buffers up to an hour of video ahead,
+using memory and bandwidth for a rare benefit. Streaming sites use Media Source Extensions and
+manage their own buffer."""
+
+[prefs."network.buffer.cache.size"]
+type = "int"
+area = "loading"
+status = "rejected"
+summary = "Harmful: non-power-of-two values (Betterfox once used 65535) are documented to break downloads."
+default = 32768
+why = """Firefox's code says the value should be a power of two, and Betterfox issue #279 reports
+files failing to open with large values. There is no measured gain to set against that."""
+
+[prefs."gfx.canvas.accelerated.cache-size"]
+type = "int"
+area = "gpu"
+status = "rejected"
+summary = "Not shown to help: a bigger accelerated-canvas cache only adds GPU memory."
+default = 256
+why = """Accelerated canvas is already on by default. Betterfox raises the cache to 512 MB, but
+there is no measurement showing a benefit for ordinary pages."""
+
+[prefs."gfx.content.skia-font-cache-size"]
+type = "int"
+area = "gpu"
+status = "rejected"
+summary = "Placebo: no measured effect on text rendering speed."
+default = 5
+why = "Betterfox raises it; no measurement or Mozilla bug shows a benefit."
+
+[prefs."dom.ipc.processCount"]
+type = "int"
+area = "memory"
+status = "rejected"
+summary = "No effect with site isolation: normal sites use per-site processes instead."
+default = 8
+why = """With Fission (site isolation, on in Zen), websites run in "webIsolated" processes, one set
+per site. dom.ipc.processCount only limits the shared "web" processes, which almost nothing uses
+any more. The per-site limit is dom.ipc.processCount.webIsolated."""
+
+[prefs."dom.ipc.keepProcessesAlive.webIsolated.perOrigin"]
+type = "int"
+area = "memory"
+status = "rejected"
+summary = "Harmful for memory: keeps per-site processes alive after their tabs close."
+why = """Kept-alive processes avoid a process start when you return to a site, but memory then
+grows with every site you visit."""
+
+[prefs."browser.sessionhistory.max_entries"]
+type = "int"
+area = "memory"
+status = "rejected"
+summary = "Lowering it does nothing: Firefox raises any value below 50 back to 50 at startup."
+default = 50
+why = "nsSHistory::Startup resets values below the default."
+
+[prefs."browser.sessionhistory.max_total_viewers"]
+type = "int"
+area = "memory"
+status = "rejected"
+summary = "Not included: a small, unmeasured saving that makes Back and Forward slower."
+default = -1
+why = """Limits how many recently left pages stay in memory (the back-forward cache) for instant
+Back and Forward. The automatic value is 8 pages across all tabs on any machine with 1 GB of RAM or
+more, and the setting still works with site isolation. Lowering it saves a few cached pages, but
+ZenTune's workload does not exercise Back and Forward, so the saving is not measured, and each
+uncached page costs a full reload."""
+
+[prefs."browser.low_commit_space_threshold_mb"]
+type = "int"
+area = "memory"
+status = "rejected"
+summary = "Does not make Windows unload tabs earlier, despite common advice."
+default = 200
+why = """On Windows, Firefox waits for the operating system's own low-memory signal and only then
+compares free commit space with this threshold. Raising it makes Firefox act on more of those
+signals but never earlier than Windows reports low memory. On macOS it is not read at all. On
+Linux it does change when unloading starts, but tab unloading is off there by default (see
+browser.tabs.unloadOnLowMemory)."""
+
+[prefs."dom.timeout.budget_throttling_max_delay"]
+type = "int"
+area = "cpu"
+status = "rejected"
+summary = "Harmful for web apps: stricter background timer throttling starves chat, mail and dashboards."
+default = 15000
+why = """Firefox already limits background tabs' timers to once a second and then to a CPU budget
+(dom.timeout.*). Tightening that further breaks apps that do real work in the background, and
+loosening it costs CPU. The defaults are the right compromise."""
+
+[prefs."reader.parse-on-load.enabled"]
+type = "bool"
+area = "cpu"
+status = "rejected"
+summary = "Placebo: the readability check is a cheap heuristic, and turning it off removes the Reader View button."
+default = true
+why = "isProbablyReaderable is a quick DOM heuristic; its cost per page is negligible."
+
+[prefs."ui.prefersReducedMotion"]
+type = "int"
+area = "cpu"
+status = "rejected"
+summary = "A UX choice, not a speed fix, and websites can see it."
+why = """Setting 1 stops most UI animations, including Zen's, but every website sees
+prefers-reduced-motion: reduce, which adds to fingerprinting. The CPU saved during animations is
+tiny."""
+
+[prefs."widget.windows.window_occlusion_tracking.enabled"]
+type = "bool"
+area = "cpu"
+status = "rejected"
+summary = "Keep it on: it stops a covered window from painting, which saves CPU and GPU."
+default = true
+platforms = ["windows"]
+why = """ZenTune's benchmark turns it off, so the measured window always counts as visible. Turning it
+off in a real profile only wastes power when a Zen window is covered by other windows."""
+
+[prefs."dom.ipc.processPriorityManager.backgroundUsesEcoQoS"]
+type = "bool"
+area = "cpu"
+status = "rejected"
+summary = "Keep it on: Windows Efficiency mode for background tabs saves power."
+default = true
+platforms = ["windows"]
+why = """Zen used to turn this off and went back to Firefox's default (on) in June 2025. Some
+Betterfox variants still offer the old override. Turning it off gives background tabs more CPU."""
+
+[prefs."browser.sessionstore.restore_on_demand"]
+type = "bool"
+area = "startup"
+status = "rejected"
+summary = "Keep it on: turning it off loads every tab at startup."
+default = true
+why = "Already optimal."
+
+[prefs."browser.sessionstore.interval"]
+type = "int"
+area = "cpu"
+status = "rejected"
+summary = "Zen already raises it from Firefox's 15 s to 40 s."
+default = 40000
+why = """Zen raised the interval to fix 500-700 ms session-save stalls. Going higher saves a few
+disk writes and risks losing more tab state after a crash."""
+
+[prefs."nglayout.initialpaint.delay"]
+type = "int"
+area = "loading"
+status = "rejected"
+summary = "Already 5 ms; the old \"set it to 0\" advice dates from when it was 250 ms."
+default = 5
+why = "Redundant."
+
+[prefs."gfx.webrender.precache-shaders"]
+type = "bool"
+area = "gpu"
+status = "rejected"
+summary = "Low value: compiles every shader at startup, although WebRender already caches compiled shaders on disk."
+default = false
+why = "Trades slower startup and more GPU memory for avoiding a one-time hitch."
+
+[prefs."image.mem.decode_bytes_at_a_time"]
+type = "int"
+area = "loading"
+status = "rejected"
+summary = "Placebo: no measured effect on image decoding."
+default = 16384
+why = "Betterfox raises it; no measurement shows a benefit."
+
+[prefs."network.dnsCacheExpiration"]
+type = "int"
+area = "loading"
+status = "rejected"
+summary = "Risky: long DNS caching serves stale addresses after a site moves."
+default = 60
+why = """On Windows the record's real time-to-live is used anyway. Elsewhere a long value keeps
+stale entries."""
+
+[prefs."security.OCSP.enabled"]
+type = "int"
+area = "security"
+status = "rejected"
+summary = "A security setting, not a performance one. ZenTune never changes certificate checking."
+default = 1
+why = """Betterfox sets it to 0 and relies on CRLite (security.pki.crlite_mode = 2 in Zen) for
+revocation. Whatever its merits, it is not a speed tweak."""
+
+# ---------------------------------------------------------------- protective prefs
+
+# Protective prefs. `zentune audit` flags any user.js line that sets one of these to
+# something other than Zen's default, and ZenTune's presets never touch them.
+[security]
+"browser.safebrowsing.malware.enabled" = "Safe Browsing malware protection"
+"browser.safebrowsing.phishing.enabled" = "Safe Browsing phishing protection"
+"browser.safebrowsing.downloads.enabled" = "Safe Browsing checks on downloads"
+"browser.safebrowsing.downloads.remote.enabled" = "Safe Browsing remote checks of downloaded programs"
+"security.sandbox.content.level" = "Content process sandbox strength (lower is weaker)"
+"security.sandbox.gpu.level" = "GPU process sandbox strength (lower is weaker)"
+"fission.autostart" = "Site isolation (Fission): turning it off puts different sites in one process"
+"fission.webContentIsolationStrategy" = "Site isolation strategy"
+"browser.tabs.remote.autostart" = "Multi-process tabs: turning it off removes process separation entirely"
+"security.OCSP.enabled" = "Certificate revocation checks over OCSP (CRLite still covers most certificates)"
+"security.pki.crlite_mode" = "CRLite certificate revocation checking"
+"security.cert_pinning.enforcement_level" = "Certificate pinning enforcement"
+"security.tls.version.min" = "Oldest TLS version allowed (lower re-enables broken TLS)"
+"network.stricttransportsecurity.preloadlist" = "HSTS preload list: sites that must always use HTTPS"
+"security.mixed_content.block_active_content" = "Blocking of insecure scripts on secure pages"
+"dom.security.https_first" = "HTTPS-First: tries HTTPS before HTTP"
+"xpinstall.signatures.required" = "Extension signature checks"
+"extensions.blocklist.enabled" = "Blocklist of known-malicious extensions and plugins"

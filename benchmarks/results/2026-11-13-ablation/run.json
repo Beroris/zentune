@@ -1,0 +1,112 @@
+{
+  "zentune_version": "0.1.0",
+  "workload_version": "1",
+  "created": "2026-11-13T07:50:56+00:00",
+  "zen": {
+    "binary": "C:\\Program Files\\Zen Browser\\zen.exe",
+    "version": "1.24.1b",
+    "build_id": "20261106124806"
+  },
+  "host": {
+    "python": "3.14.5",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "machine": "AMD64",
+    "cores": 6,
+    "threads": 12,
+    "ram_gb": 15.9,
+    "power_plan": null,
+    "gpus": [
+      "AMD Radeon RX 6800 XT"
+    ],
+    "cpu": "AMD Ryzen 5 5600X 6-Core Processor             "
+  },
+  "runs": 5,
+  "configs": [
+    {
+      "name": "baseline",
+      "prefs": {}
+    },
+    {
+      "name": "prelaunch1",
+      "prefs": {
+        "dom.ipc.processPrelaunch.fission.number": 1
+      }
+    },
+    {
+      "name": "webiso1",
+      "prefs": {
+        "dom.ipc.processCount.webIsolated": 1
+      }
+    },
+    {
+      "name": "imgexp15s",
+      "prefs": {
+        "image.mem.surfacecache.min_expiration_ms": 15000
+      }
+    },
+    {
+      "name": "tabcache5",
+      "prefs": {
+        "browser.tabs.remote.tabCacheSize": 5
+      }
+    },
+    {
+      "name": "nomica",
+      "prefs": {
+        "widget.windows.mica": false
+      }
+    }
+  ],
+  "scenarios": [
+    "startup",
+    "idle",
+    "tabs",
+    "switch",
+    "close",
+    "newtab",
+    "scroll",
+    "video"
+  ],
+  "durations": {
+    "settle_after_start": 30,
+    "idle_window": 30,
+    "tab_steps": [
+      10,
+      30
+    ],
+    "tab_settle": 20,
+    "tab_cpu_window": 20,
+    "switches": 20,
+    "close_waits": [
+      5,
+      30
+    ],
+    "new_tabs": 6,
+    "scroll_ticks": 40,
+    "video_window": 20,
+    "startup_repeats": 2
+  },
+  "bench_prefs": {
+    "remote.prefs.recommended": false,
+    "zen.welcome-screen.seen": true,
+    "browser.shell.checkDefaultBrowser": false,
+    "browser.startup.homepage_override.mstone": "ignore",
+    "startup.homepage_welcome_url": "about:blank",
+    "startup.homepage_welcome_url.additional": "",
+    "browser.startup.page": 0,
+    "browser.startup.homepage": "about:blank",
+    "browser.newtabpage.enabled": false,
+    "app.update.disabledForTesting": true,
+    "browser.tabs.warnOnClose": false,
+    "browser.warnOnQuit": false,
+    "browser.sessionstore.resume_from_crash": false,
+    "toolkit.startup.max_resumed_crashes": -1,
+    "network.dns.localDomains": "zentune-site1.test,zentune-site2.test,zentune-site3.test,zentune-site4.test,zentune-site5.test,zentune-site6.test,zentune-site7.test,zentune-site8.test,zentune-site9.test,zentune-site10.test",
+    "widget.windows.window_occlusion_tracking.enabled": false
+  },
+  "os_memory_metrics": [
+    "working_set",
+    "private_ws",
+    "private_commit"
+  ]
+}

@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+# Benchmark logs are local; results folders (JSON + report.md) are committed.
+benchmarks/results/*.log
+benchmarks/results/*.err
