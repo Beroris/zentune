@@ -4,7 +4,7 @@ All notable changes to ZenTune are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [semantic versioning](https://semver.org/).
 
-## [1.0.0] - 2026-11-14
+## [1.0.0] - 2027-01-01
 
 ### Added
 - `zentune` command-line tool (Python 3.11+, standard library only) for Windows, macOS and Linux:
@@ -15,6 +15,10 @@ All notable changes to ZenTune are listed here. The format follows
     asks before changing anything.
   - Restore removes the block and puts prefs.js back as it was, keeping any value changed
     since.
+  - Stops and explains when its block in user.js or its record of a profile is damaged or
+    missing, instead of guessing which lines are yours.
+  - `restore --backup latest` is the backup the last `apply` made. A backup that was cut off
+    while it was made is never used.
 - Presets, checked against Zen 1.24.1b (Firefox 159.0.1):
   - **Balanced**: one spare content process instead of three; on Linux, low-memory tab
     unloading.
@@ -60,3 +64,4 @@ All notable changes to ZenTune are listed here. The format follows
 - Documentation: how ZenTune edits a profile, the preferences reference, compatibility,
   benchmark methodology and manual test procedures.
 - Unit tests and GitHub Actions on Windows, macOS and Linux.
+- A form on GitHub for reporting a problem.

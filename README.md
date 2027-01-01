@@ -66,13 +66,21 @@ Some honest caveats:
 ZenTune needs Python 3.11 or newer and nothing else.
 
 ```
+pipx install https://github.com/Beroris/zentune/archive/refs/tags/v1.0.0.zip
+```
+
+No pipx? `python -m pip install --user` with the same link works too. What changed in each
+version is on the [releases page](https://github.com/Beroris/zentune/releases).
+
+To install the newest code instead, or to change it:
+
+```
 git clone https://github.com/Beroris/zentune
 cd zentune
 pipx install .
 ```
 
-No pipx? `python -m pip install --user .` works too. Or run it without installing, from the
-repository folder:
+Or run it without installing, from the repository folder:
 
 ```
 PYTHONPATH=src python -m zentune --help                 # macOS, Linux
