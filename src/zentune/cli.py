@@ -77,9 +77,12 @@ def cmd_profiles(args, cat) -> int:
             flags.append("Zen is running it")
         if (p.path / "user.js").exists():
             flags.append("has user.js")
-        st = engine.load_state(p)
-        if st:
-            flags.append(f"ZenTune: {st.preset}")
+        try:
+            st = engine.load_state(p)
+            if st:
+                flags.append(f"ZenTune: {st.preset}")
+        except engine.BrokenStateError:
+            flags.append("ZenTune: its record can't be read (see `zentune status`)")
         out(f"* {p.name}")
         out(f"    folder:  {p.path}")
         out(f"    version: {p.last_version or 'never opened'}")
@@ -284,8 +287,11 @@ def cmd_restore(args, cat) -> int:
         if not backups:
             out("This profile has no ZenTune backups.")
             return EXIT_ERROR
-        target = backups[-1] if args.backup == "latest" else next(
+        target = engine.latest_backup(profile) if args.backup == "latest" else next(
             (b for b in backups if b.name == args.backup), None)
+        if target is None and args.backup == "latest":
+            out("This profile has no backup made by `zentune apply`. `zentune backups` lists the others.")
+            return EXIT_ERROR
         if target is None:
             out(f"No backup named {args.backup!r}. `zentune backups` lists them.")
             return EXIT_ERROR
@@ -308,8 +314,11 @@ def cmd_restore(args, cat) -> int:
     if view.state is None and not view.block:
         out("ZenTune has not been applied to this profile; nothing to restore.")
         return EXIT_OK
-    out("This removes ZenTune's block from user.js and puts prefs.js back as it was:")
-    if view.state:
+    if view.state is None:
+        out("This removes ZenTune's block from user.js. It can't put prefs.js back: ZenTune's record of what "
+            "was there is missing. `zentune backups` lists copies from before.")
+    else:
+        out("This removes ZenTune's block from user.js and puts prefs.js back as it was:")
         for name, mp in view.state.prefs.items():
             before = "remove the entry (back to Zen's default)" if mp.prefs_js_before is None \
                 else f"set back to {fmt(mp.prefs_js_before)}"
@@ -326,7 +335,8 @@ def cmd_restore(args, cat) -> int:
         out("Cancelled; nothing was changed.")
         return EXIT_CANCELLED
     result = engine.restore(profile)
-    out(f"Restored. Backup of the files before restoring: {result.backup}")
+    done = "Restored." if view.state else "Removed the block; prefs.js was left as it is."
+    out(f"{done} Backup of the files before restoring: {result.backup}")
     if result.deleted_user_js:
         out("user.js held only ZenTune's block, so it was removed.")
     return EXIT_OK
@@ -498,7 +508,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = with_profile(sub.add_parser("restore", help="undo ZenTune on a profile"))
     p.add_argument("--backup", metavar="NAME", help="copy a backup back verbatim instead "
-                                                    "('latest' or a name from `zentune backups`)")
+                                                    "('latest', the one the last apply made, or a name "
+                                                    "from `zentune backups`)")
     p.add_argument("-n", "--dry-run", action="store_true", help="show what would happen only")
     p.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
     p.set_defaults(fn=cmd_restore)
@@ -528,7 +539,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cat = catalog_mod.load()
         return args.fn(args, cat)
-    except (LookupError, FileNotFoundError, engine.ZenRunningError, RuntimeError, ValueError) as exc:
+    except (LookupError, OSError, engine.ZenRunningError, RuntimeError, ValueError) as exc:
         print(f"zentune: {exc}", file=sys.stderr)
         return EXIT_ERROR
     except KeyboardInterrupt:

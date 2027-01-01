@@ -38,7 +38,8 @@ exit, from what it has in memory. Three things follow:
    including a Betterfox or arkenfox file, is left byte-for-byte as it was. If there was no
    user.js, ZenTune creates one and remembers that it did.
 5. **Records in `<profile>/zentune/state.json`** what prefs.js held for each pref beforehand:
-   a value, or "no entry".
+   a value, or "no entry". This is saved before the block is written, so that restore works even
+   if applying was cut off halfway.
 
 Zen picks the values up the next time it starts.
 
@@ -59,7 +60,11 @@ writes the new block. Prefs that only the old preset set do not linger.
 
 `zentune restore --backup latest` (or a name from `zentune backups`) is the blunt option. It
 copies user.js and prefs.js from a backup back over the current files, verbatim, and loses
-any setting changed since.
+any setting changed since. `latest` is the backup the last apply made. Restoring makes one too,
+of the files it replaces, and to go back to that you give its name.
+
+If the block in user.js has lost its first or last line, ZenTune can't tell its lines from yours.
+It then changes nothing and says which line is missing.
 
 ## Uninstalling ZenTune
 

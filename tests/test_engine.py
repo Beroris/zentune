@@ -210,6 +210,107 @@ class ApplyRestoreTests(EngineTestCase):
         engine.restore(self.profile)
         self.assertEqual(PrefsFile.load(user).values(), {"added.later": 3})
 
+    def test_a_block_without_its_end_is_refused_and_nothing_is_lost(self):
+        user = self.dir / "user.js"
+        for lost, line in ((engine.BLOCK_END, 1), (engine.BLOCK_BEGIN, 6)):
+            self.apply("balanced")
+            broken = user.read_text("utf-8").replace(lost + "\n", "") + 'user_pref("my.own", 5);\n'
+            user.write_text(broken, "utf-8", newline="")
+            for action in (lambda: self.apply("lightweight"), lambda: engine.restore(self.profile),
+                           lambda: engine.status(self.profile)):
+                with self.assertRaises(engine.BrokenBlockError) as caught:
+                    action()
+                self.assertIn(lost, str(caught.exception))
+            self.assertEqual(user.read_text("utf-8"), broken)
+            # As the message says: with ZenTune's lines gone, restore goes on.
+            user.write_text('user_pref("my.own", 5);\n', "utf-8", newline="")
+            engine.restore(self.profile)
+            self.assertEqual(user.read_text("utf-8"), 'user_pref("my.own", 5);\n')
+            user.unlink()
+
+    def test_lines_between_two_blocks_are_never_part_of_one(self):
+        block = f"{engine.BLOCK_BEGIN}\nuser_pref(\"{P1}\", 1);\n{engine.BLOCK_END}\n"
+        mine = 'user_pref("my.own", 5);\n'
+        self.assertEqual(engine.split_block(block + mine + block)[0], mine)
+        with self.assertRaises(engine.BrokenBlockError) as caught:
+            engine.split_block(mine + block.replace(engine.BLOCK_END + "\n", "") + mine + block)
+        self.assertIn("line 2 ", str(caught.exception))
+
+    def test_apply_cut_off_at_any_step_can_be_restored(self):
+        """Also when switching presets, and when Zen ran in between."""
+        real = engine.write_text_atomic
+        mine = 'user_pref("my.own", 5);\n'
+        for first in (None, "lightweight"):
+            step = 0
+            while True:
+                (self.dir / "user.js").write_text(mine, "utf-8", newline="")
+                (self.dir / "prefs.js").write_text(PREFS_JS, "utf-8", newline="")
+                engine.state_path(self.profile).unlink(missing_ok=True)
+                if first:
+                    self.apply(first)
+                    self.simulate_zen_run()
+                left = [step]
+
+                def write(path, text):
+                    if left[0] == 0:
+                        raise OSError("disk full")
+                    left[0] -= 1
+                    real(path, text)
+
+                engine.write_text_atomic = write
+                try:
+                    self.apply("performance" if first else "lightweight")
+                    finished = True
+                except OSError:
+                    finished = False
+                finally:
+                    engine.write_text_atomic = real
+                with self.subTest(first=first, step=step):
+                    self.simulate_zen_run()
+                    try:
+                        engine.restore(self.profile)
+                    except LookupError:
+                        self.assertEqual((first, step), (None, 0))   # nothing had been done yet
+                    self.assertEqual((self.dir / "user.js").read_text("utf-8"), mine)
+                    values = self.prefs_values()
+                    for name in (P1, P2, P3):
+                        self.assertNotIn(name, values)
+                if finished:
+                    break
+                step += 1
+            self.assertEqual(step, 4 if first else 2)
+
+    def test_a_block_without_its_record_says_what_stays(self):
+        self.apply("balanced")
+        self.simulate_zen_run()
+        engine.state_path(self.profile).unlink()
+        r = engine.restore(self.profile)
+        self.assertEqual(r.reverted, [])
+        self.assertTrue(any(n.startswith(P1) and "no record" in n for n in r.notes))
+
+    def test_a_damaged_record_is_explained_and_the_backup_still_works(self):
+        for damage in ("{", "[]", '{"preset": "balanced"}', '{"prefs": {"a": 1}}'):
+            self.apply("balanced")
+            engine.state_path(self.profile).write_text(damage, "utf-8")
+            for action in (engine.restore, engine.status):
+                with self.assertRaises(engine.BrokenStateError) as caught:
+                    action(self.profile)
+                self.assertIn("--backup latest", str(caught.exception))
+            engine.restore_backup(self.profile, engine.latest_backup(self.profile))
+            self.assertFalse((self.dir / "user.js").exists())
+            self.assertIsNone(engine.load_state(self.profile))
+
+    def test_the_latest_backup_is_the_one_apply_made(self):
+        self.assertIsNone(engine.latest_backup(self.profile))
+        (self.dir / "user.js").write_text('user_pref("x.y", 1);\n', "utf-8", newline="")
+        _, res = self.apply("lightweight")
+        engine.restore(self.profile)
+        for _ in range(2):
+            self.assertEqual(engine.latest_backup(self.profile), res.backup)
+            engine.restore_backup(self.profile, engine.latest_backup(self.profile))
+            self.assertEqual((self.dir / "user.js").read_text("utf-8"), 'user_pref("x.y", 1);\n')
+        self.assertEqual(len(engine.list_backups(self.profile)), 4)
+
 
 class LockTests(EngineTestCase):
     def hold_lock(self):

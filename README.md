@@ -250,8 +250,8 @@ Zen-specific file has no performance section at all. See [compatibility](docs/co
 - `zentune restore` removes ZenTune's block from user.js and puts prefs.js back the way it was
   before ZenTune, value by value. If something else changed one of those prefs since (you,
   Zen, an extension), that change is kept and listed.
-- `zentune restore --backup latest` copies user.js and prefs.js back from the last backup,
-  verbatim.
+- `zentune restore --backup latest` copies user.js and prefs.js back, verbatim, from the backup
+  that the last `zentune apply` made.
 - To uninstall: run `zentune restore` on every profile you applied it to, then
   `pipx uninstall zentune`. Delete the `zentune` folder inside the profile if you want; it only
   holds backups and state.
