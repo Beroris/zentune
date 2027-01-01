@@ -297,6 +297,10 @@ def cmd_restore(args, cat) -> int:
             return EXIT_ERROR
         out(f"This copies user.js and prefs.js from {target} back over the current files.")
         out("Any setting changed since that backup will be lost.")
+        preset = engine.backup_preset(target)
+        if preset:
+            out(f"The {preset} preset was applied at that time, so it comes back. "
+                "`zentune restore` removes it afterwards.")
         if args.dry_run:
             out("Dry run: nothing was changed.")
             return EXIT_OK
@@ -311,6 +315,8 @@ def cmd_restore(args, cat) -> int:
         return EXIT_OK
 
     view = engine.read_profile(profile)
+    if view.state is not None:
+        engine.check_record(view)
     if view.state is None and not view.block:
         out("ZenTune has not been applied to this profile; nothing to restore.")
         return EXIT_OK

@@ -64,7 +64,8 @@ any setting changed since. `latest` is the backup the last apply made. Restoring
 of the files it replaces, and to go back to that you give its name.
 
 If the block in user.js has lost its first or last line, ZenTune can't tell its lines from yours.
-It then changes nothing and says which line is missing.
+It then changes nothing and says which line is missing. Applying
+also stops when the block is there but the record of step 5 isn't, and asks you to restore first.
 
 ## Uninstalling ZenTune
 
