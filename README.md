@@ -66,13 +66,21 @@ Some honest caveats:
 ZenTune needs Python 3.11 or newer and nothing else.
 
 ```
+pipx install https://github.com/Beroris/zentune/archive/refs/tags/v1.0.0.zip
+```
+
+No pipx? `python -m pip install --user` with the same link works too. What changed in each
+version is on the [releases page](https://github.com/Beroris/zentune/releases).
+
+To install the newest code instead, or to change it:
+
+```
 git clone https://github.com/Beroris/zentune
 cd zentune
 pipx install .
 ```
 
-No pipx? `python -m pip install --user .` works too. Or run it without installing, from the
-repository folder:
+Or run it without installing, from the repository folder:
 
 ```
 PYTHONPATH=src python -m zentune --help                 # macOS, Linux
@@ -250,8 +258,8 @@ Zen-specific file has no performance section at all. See [compatibility](docs/co
 - `zentune restore` removes ZenTune's block from user.js and puts prefs.js back the way it was
   before ZenTune, value by value. If something else changed one of those prefs since (you,
   Zen, an extension), that change is kept and listed.
-- `zentune restore --backup latest` copies user.js and prefs.js back from the last backup,
-  verbatim.
+- `zentune restore --backup latest` copies user.js and prefs.js back, verbatim, from the backup
+  that the last `zentune apply` made.
 - To uninstall: run `zentune restore` on every profile you applied it to, then
   `pipx uninstall zentune`. Delete the `zentune` folder inside the profile if you want; it only
   holds backups and state.

@@ -34,7 +34,9 @@ from .profiles import Profile, platform_key, profile_lock_status
 
 BLOCK_BEGIN = "// ==== ZenTune managed block: begin ===="
 BLOCK_END = "// ==== ZenTune managed block: end ===="
-_BLOCK_RE = re.compile(re.escape(BLOCK_BEGIN) + r".*?" + re.escape(BLOCK_END) + r"[^\S\r\n]*(\r?\n)?", re.S)
+# Never across a second first line: what is between two blocks is the user's.
+_BLOCK_RE = re.compile(re.escape(BLOCK_BEGIN) + r"(?:(?!" + re.escape(BLOCK_BEGIN) + r").)*?"
+                       + re.escape(BLOCK_END) + r"[^\S\r\n]*(\r?\n)?", re.S)
 
 STATE_DIR = "zentune"
 STATE_FILE = "state.json"
@@ -45,10 +47,31 @@ class ZenRunningError(RuntimeError):
     pass
 
 
+class BrokenBlockError(ValueError):
+    pass
+
+
+class BrokenStateError(ValueError):
+    pass
+
+
 # ---- the managed block in user.js -----------------------------------------------------
 
 def split_block(text: str) -> tuple[str, str | None]:
-    """Return user.js without ZenTune's block, and the block (or None)."""
+    """Return user.js without ZenTune's block, and the block (or None).
+
+    Refuses a block that lost its first or last line: nothing then says which lines are
+    ZenTune's and which are the user's."""
+    for marker, lost in ((BLOCK_BEGIN, BLOCK_END), (BLOCK_END, BLOCK_BEGIN)):
+        # Blanked out rather than removed, so that the line number is the file's own.
+        rest = _BLOCK_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+        at = rest.find(marker)
+        if at != -1:
+            raise BrokenBlockError(
+                f"ZenTune's block in user.js is damaged: line {text.count(chr(10), 0, at) + 1} has one end of it, "
+                f"and this line is missing:\n  {lost}\n"
+                "Nothing was changed. Put that line back, or delete what is left of the block "
+                "(only ZenTune's own lines), then run this again.")
     blocks = list(_BLOCK_RE.finditer(text))
     if not blocks:
         return text, None
@@ -117,7 +140,14 @@ def load_state(profile: Profile) -> State | None:
     p = state_path(profile)
     if not p.exists():
         return None
-    return State.from_json(p.read_text("utf-8"))
+    try:
+        return State.from_json(p.read_text("utf-8"))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise BrokenStateError(
+            f"ZenTune's record of what it changed can't be read: {p}\n"
+            "Nothing was changed. `zentune restore --backup latest` puts user.js and prefs.js back as they "
+            "were before the last apply. Or delete that file and run `zentune restore`: it removes the block "
+            "and lists the values that stay in prefs.js.") from exc
 
 
 # ---- reading the profile ----------------------------------------------------------------
@@ -144,6 +174,11 @@ def read_profile(profile: Profile) -> ProfileView:
 
     outside, block = split_block(user_text)
     reverted_prefs, notes = revert_prefs_js(prefs_text, state)
+    if state is None and block:
+        # Without the record, there is no telling what was there before.
+        saved = PrefsFile.parse(prefs_text).values()
+        notes = [f"{name}: still {format_value(value)} in prefs.js; ZenTune has no record of what it was before"
+                 for name, value in block_prefs(block).items() if same_value(saved.get(name), value)]
     up = PrefsFile.parse(outside)
     pp = PrefsFile.parse(reverted_prefs)
     errors = [f"user.js {e}" for e in up.errors] + [f"prefs.js {e}" for e in pp.errors]
@@ -159,6 +194,23 @@ def read_profile(profile: Profile) -> ProfileView:
     )
 
 
+def check_record(view: ProfileView) -> None:
+    """Refuses where the block and the record don't belong together, so that ZenTune's own values
+    are never taken for the user's."""
+    if view.block and view.state is None:
+        raise BrokenStateError(
+            "ZenTune's block is in user.js, but its record of what was there before is missing. "
+            "Run `zentune restore` first: it removes the block and lists the values that stay in prefs.js.")
+    if view.state and not view.block:
+        left = [n for n, mp in view.state.prefs.items() if same_value(view.user_js.get(n), mp.target)]
+        if left:
+            raise BrokenBlockError(
+                "user.js still has lines that ZenTune wrote, but not the lines that mark its block:\n"
+                + "".join(f"  {format_statement(n, view.state.prefs[n].target)}\n" for n in left)
+                + "Nothing was changed. Delete those lines and run this again. To keep them as your own, delete "
+                f"{STATE_DIR}/{STATE_FILE} in the profile instead.")
+
+
 def revert_prefs_js(prefs_text: str, state: State | None) -> tuple[str, list[str]]:
     """Put back the prefs.js entries ZenTune changed, where they still hold its value."""
     if not state:
@@ -169,6 +221,8 @@ def revert_prefs_js(prefs_text: str, state: State | None) -> tuple[str, list[str
         pf = PrefsFile.parse(text)
         current = [s for s in pf.statements if s.kind == "user_pref" and s.name == name]
         now = current[-1].value if current else None
+        if same_value(now, mp.prefs_js_before):
+            continue    # as it was: Zen hasn't started since, or it was put back already
         if now is not None and not same_value(now, mp.target):
             notes.append(f"{name}: left as {format_value(now)}; it was changed after ZenTune set it")
             continue
@@ -237,6 +291,7 @@ def snapshot_platform() -> str:
 def plan(profile: Profile, preset: Preset, catalog: Catalog, *, override: bool = False,
          platform: str | None = None) -> Plan:
     view = read_profile(profile)
+    check_record(view)
     defaults = zen_defaults()
     platform = platform or platform_key()
     meta = zen_defaults_meta()
@@ -320,15 +375,39 @@ def make_backup(profile: Profile, reason: str) -> Path:
         "profile": str(profile.path),
         "files": copied,
     }
-    (dest / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
+    # Last, and whole or not at all: a backup without it was cut off, and isn't used.
+    write_text_atomic(dest / "manifest.json", json.dumps(manifest, indent=2) + "\n")
     return dest
+
+
+def _is_whole(backup: Path) -> bool:
+    try:
+        files = json.loads((backup / "manifest.json").read_text("utf-8"))["files"]
+        return all((backup / name).is_file() for name in files)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def list_backups(profile: Profile) -> list[Path]:
     base = profile.path / STATE_DIR / BACKUP_DIR
     if not base.is_dir():
         return []
-    return sorted((p for p in base.iterdir() if (p / "manifest.json").exists()), key=lambda p: p.name)
+    return sorted((p for p in base.iterdir() if _is_whole(p)), key=lambda p: p.name)
+
+
+def backup_preset(backup: Path) -> str | None:
+    """The preset that was applied when the backup was made."""
+    try:
+        return State.from_json((backup / STATE_FILE).read_text("utf-8")).preset
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def latest_backup(profile: Profile) -> Path | None:
+    """The one made by the last apply. Each restore makes a backup too, of what it is about to
+    undo, and copying that back would undo the restore."""
+    made_by_apply = [b for b in list_backups(profile) if b.name.split("-", 2)[-1].startswith("apply-")]
+    return made_by_apply[-1] if made_by_apply else None
 
 
 @dataclass
@@ -362,20 +441,22 @@ def apply(p: Plan, catalog: Catalog) -> ApplyResult:
         if outside and not outside.endswith(("\n", "\r")):
             outside += nl
         new_user = outside + (nl if outside.strip() else "") + block
-    else:
-        new_user = view.user_js_text
 
+    # The order matters: this can be cut off after any step (a full disk, a crash), and restore
+    # has to work from there. So the old preset goes completely while the old state still
+    # describes it, and the new block comes last, once the new state is saved.
+    #
     # prefs.js goes back to its pre-ZenTune state first (this matters when switching
     # presets); user.js then sets the new values at Zen's next start.
     prefs_path = profile.path / "prefs.js"
     if view.state is not None and prefs_path.exists():
         write_text_atomic(prefs_path, view.prefs_js_text)
 
-    if to_write or user_path.exists():
-        if not new_user.strip() and created_user_js:
-            user_path.unlink(missing_ok=True)
+    if user_path.exists() and (view.block or not to_write):
+        if not view.user_js_text.strip() and created_user_js:
+            user_path.unlink()
         else:
-            write_text_atomic(user_path, new_user)
+            write_text_atomic(user_path, view.user_js_text)
 
     sp = state_path(profile)
     if to_write:
@@ -391,6 +472,7 @@ def apply(p: Plan, catalog: Catalog) -> ApplyResult:
         )
         sp.parent.mkdir(parents=True, exist_ok=True)
         write_text_atomic(sp, state.to_json())
+        write_text_atomic(user_path, new_user)
     elif sp.exists():
         sp.unlink()
     return ApplyResult(backup, to_write, user_path)
@@ -413,6 +495,8 @@ def restore(profile: Profile) -> RestoreResult:
     prefs_path = profile.path / "prefs.js"
     if view.state is None and not view.block:
         raise LookupError("ZenTune has not been applied to this profile; nothing to restore")
+    if view.state is not None:
+        check_record(view)
     backup = make_backup(profile, "restore")
 
     deleted = False
@@ -437,6 +521,10 @@ def restore_backup(profile: Profile, backup_dir: Path) -> Path:
     ensure_closed(profile)
     manifest = json.loads((backup_dir / "manifest.json").read_text("utf-8"))
     safety = make_backup(profile, "before-backup-restore")
+    try:
+        state = load_state(profile)
+    except BrokenStateError:
+        state = None
     files = set(manifest.get("files", []))
     for name in ("user.js", "prefs.js"):
         target = profile.path / name
@@ -444,6 +532,10 @@ def restore_backup(profile: Profile, backup_dir: Path) -> Path:
             shutil.copy2(backup_dir / name, target)
         elif name == "user.js" and target.exists():
             target.unlink()  # there was no user.js when the backup was taken
+        elif name == "prefs.js" and target.exists():
+            # There was none: a profile Zen had not been used with yet. It has settings of its
+            # own by now, so only ZenTune's values go.
+            write_text_atomic(target, revert_prefs_js(read_text(target), state)[0])
     sp = state_path(profile)
     if STATE_FILE in files:
         sp.parent.mkdir(parents=True, exist_ok=True)
@@ -473,6 +565,8 @@ def status(profile: Profile) -> Status:
                 d = zen_defaults().get(name)
                 if not (d and same_value(d[0], mp.target)):
                     pending.append(name)
+            elif same_value(current[name], mp.prefs_js_before):
+                pending.append(name)
             elif not same_value(current[name], mp.target):
                 drift.append(name)
     return Status(view.state, view.block, pending, drift)

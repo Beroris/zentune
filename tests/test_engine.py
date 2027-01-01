@@ -210,6 +210,175 @@ class ApplyRestoreTests(EngineTestCase):
         engine.restore(self.profile)
         self.assertEqual(PrefsFile.load(user).values(), {"added.later": 3})
 
+    def test_a_block_without_its_end_is_refused_and_nothing_is_lost(self):
+        user = self.dir / "user.js"
+        for lost, line in ((engine.BLOCK_END, 1), (engine.BLOCK_BEGIN, 6)):
+            self.apply("balanced")
+            broken = user.read_text("utf-8").replace(lost + "\n", "") + 'user_pref("my.own", 5);\n'
+            user.write_text(broken, "utf-8", newline="")
+            for action in (lambda: self.apply("lightweight"), lambda: engine.restore(self.profile),
+                           lambda: engine.status(self.profile)):
+                with self.assertRaises(engine.BrokenBlockError) as caught:
+                    action()
+                self.assertIn(lost, str(caught.exception))
+            self.assertEqual(user.read_text("utf-8"), broken)
+            # As the message says: with ZenTune's lines gone, restore goes on.
+            user.write_text('user_pref("my.own", 5);\n', "utf-8", newline="")
+            engine.restore(self.profile)
+            self.assertEqual(user.read_text("utf-8"), 'user_pref("my.own", 5);\n')
+            user.unlink()
+
+    def test_lines_between_two_blocks_are_never_part_of_one(self):
+        block = f"{engine.BLOCK_BEGIN}\nuser_pref(\"{P1}\", 1);\n{engine.BLOCK_END}\n"
+        mine = 'user_pref("my.own", 5);\n'
+        self.assertEqual(engine.split_block(block + mine + block)[0], mine)
+        with self.assertRaises(engine.BrokenBlockError) as caught:
+            engine.split_block(mine + block.replace(engine.BLOCK_END + "\n", "") + mine + block)
+        self.assertIn("line 2 ", str(caught.exception))
+
+    def test_apply_cut_off_at_any_step_can_be_restored(self):
+        """Also when switching presets, over the user's own values, and whether or not Zen ran."""
+        for first in (None, "lightweight"):
+            for zen_ran in (True, False):
+                for before in ("", f'user_pref("{P2}", 7);\n'):
+                    with self.subTest(first=first, zen_ran=zen_ran, before=before):
+                        self.cut_off_everywhere(first, zen_ran, before)
+
+    def cut_off_everywhere(self, first, zen_ran, before):
+        real = engine.write_text_atomic
+        mine = 'user_pref("my.own", 5);\n'
+        step = 0
+        while True:
+            (self.dir / "user.js").write_text(mine, "utf-8", newline="")
+            (self.dir / "prefs.js").write_text(PREFS_JS + before, "utf-8", newline="")
+            engine.state_path(self.profile).unlink(missing_ok=True)
+            if first:
+                self.apply(first, override=True)
+                self.simulate_zen_run()
+            left = [step]
+
+            def write(path, text):
+                if left[0] == 0:
+                    raise OSError("disk full")
+                left[0] -= 1
+                real(path, text)
+
+            engine.write_text_atomic = write
+            try:
+                self.apply("performance" if first else "lightweight", override=True)
+                finished = True
+            except OSError:
+                finished = False
+            finally:
+                engine.write_text_atomic = real
+            with self.subTest(step=step):
+                if zen_ran:
+                    self.simulate_zen_run()
+                try:
+                    self.assertEqual(engine.restore(self.profile).notes, [])
+                except LookupError:
+                    self.assertIsNone(first)            # nothing had been done yet
+                    self.assertLess(step, 2)
+                self.assertEqual((self.dir / "user.js").read_text("utf-8"), mine)
+                values = self.prefs_values()
+                self.assertEqual(values.get(P2), 7 if before else None)
+                for name in (P1, P3):
+                    self.assertNotIn(name, values)
+            if finished:
+                break
+            step += 1
+        self.assertEqual(step, 5 if first else 3)
+
+    def test_a_block_without_its_record_says_what_stays(self):
+        self.apply("balanced")
+        self.simulate_zen_run()
+        engine.state_path(self.profile).unlink()
+        r = engine.restore(self.profile)
+        self.assertEqual(r.reverted, [])
+        self.assertTrue(any(n.startswith(P1) and "no record" in n for n in r.notes))
+
+    def test_apply_refuses_a_block_without_its_record(self):
+        """It would take ZenTune's own saved value for the user's."""
+        self.apply("balanced")
+        self.simulate_zen_run()
+        engine.state_path(self.profile).unlink()
+        before = (self.dir / "user.js").read_bytes()
+        with self.assertRaises(engine.BrokenStateError):
+            self.apply("balanced")
+        self.assertEqual((self.dir / "user.js").read_bytes(), before)
+        self.assertEqual(len(engine.list_backups(self.profile)), 1)
+
+    def test_lines_left_from_a_block_without_marks_are_pointed_out(self):
+        self.apply("balanced")
+        self.simulate_zen_run()
+        user = self.dir / "user.js"
+        user.write_text("".join(line for line in user.read_text("utf-8").splitlines(True)
+                                if "ZenTune managed block" not in line), "utf-8", newline="")
+        for action in (lambda: engine.restore(self.profile), lambda: self.apply("lightweight")):
+            with self.assertRaises(engine.BrokenBlockError) as caught:
+                action()
+            self.assertIn(f'user_pref("{P1}", 1);', str(caught.exception))
+        self.assertIsNotNone(engine.load_state(self.profile))
+        user.unlink()
+        engine.restore(self.profile)
+        self.assertNotIn(P1, self.prefs_values())
+
+    def test_a_backup_that_was_cut_off_is_not_used(self):
+        _, res = self.apply("balanced")
+        base = res.backup.parent
+        for name, manifest in (("29990101-000000-apply-empty", ""), ("29990101-000001-apply-lacking", '{"files": ["user.js"]}')):
+            (base / name).mkdir()
+            (base / name / "manifest.json").write_text(manifest, "utf-8")
+        (base / "29990101-000002-apply-none").mkdir()
+        self.assertEqual(engine.latest_backup(self.profile), res.backup)
+
+    def test_a_backup_from_before_there_was_a_prefs_js(self):
+        (self.dir / "prefs.js").unlink()
+        _, res = self.apply("balanced")
+        (self.dir / "prefs.js").write_text(PREFS_JS, "utf-8", newline="")
+        self.simulate_zen_run()
+        self.assertEqual(self.prefs_values()[P1], 1)
+        engine.restore_backup(self.profile, res.backup)
+        self.assertNotIn(P1, self.prefs_values())
+        self.assertEqual(self.prefs_values()["some.unrelated.pref"], 12)
+
+    def test_an_old_value_zen_has_not_replaced_yet_is_not_called_a_change(self):
+        (self.dir / "prefs.js").write_text(PREFS_JS + f'user_pref("{P1}", 7);\n', "utf-8", newline="")
+        self.apply("balanced", override=True)
+        st = engine.status(self.profile)
+        self.assertEqual((st.pending, st.drift), ([P1], []))
+        self.assertEqual(engine.restore(self.profile).notes, [])
+        self.assertEqual(self.prefs_values()[P1], 7)
+
+    def test_a_damaged_record_is_explained_and_the_backup_still_works(self):
+        for damage in ("{", "[]", '{"preset": "balanced"}', '{"prefs": {"a": 1}}'):
+            self.apply("balanced")
+            engine.state_path(self.profile).write_text(damage, "utf-8")
+            for action in (engine.restore, engine.status):
+                with self.assertRaises(engine.BrokenStateError) as caught:
+                    action(self.profile)
+                self.assertIn("--backup latest", str(caught.exception))
+            engine.restore_backup(self.profile, engine.latest_backup(self.profile))
+            self.assertFalse((self.dir / "user.js").exists())
+            self.assertIsNone(engine.load_state(self.profile))
+
+    def test_the_latest_backup_is_the_one_apply_made(self):
+        self.assertIsNone(engine.latest_backup(self.profile))
+        (self.dir / "user.js").write_text('user_pref("x.y", 1);\n', "utf-8", newline="")
+        _, res = self.apply("lightweight")
+        engine.restore(self.profile)
+        for _ in range(2):
+            self.assertEqual(engine.latest_backup(self.profile), res.backup)
+            engine.restore_backup(self.profile, engine.latest_backup(self.profile))
+            self.assertEqual((self.dir / "user.js").read_text("utf-8"), 'user_pref("x.y", 1);\n')
+        self.assertEqual(len(engine.list_backups(self.profile)), 4)
+        self.assertIsNone(engine.backup_preset(res.backup))
+        # Of several, the last.
+        self.apply("balanced")
+        _, last = self.apply("lightweight")
+        self.assertEqual(engine.latest_backup(self.profile), last.backup)
+        self.assertEqual(engine.backup_preset(last.backup), "balanced")
+
 
 class LockTests(EngineTestCase):
     def hold_lock(self):
